@@ -52,7 +52,7 @@ app.get('/generate-qris', async (req, res) => {
         }
 
         function generateQrisString(nom) {
-            const qrisStatic = "00020101021126570011ID.DANA.WWW011893600915304032685802090403268580303UKE51440014ID.CO.QRIS.WWW0215ID10200314943360303UKE5204581253033605802ID5915Toko Sri Rejeki6013Kab. Sumedang6105453536304D5FA";
+            const qrisStatic = "00020101021126570011ID.DANA.WWW011893600915335451262702093545126270303UMI51440014ID.CO.QRIS.WWW0215ID10222268794610303UMI5204573253033605802ID5910Fiky Store6012Kab. Sumenep61056946263044625";
             let qris = qrisStatic.slice(0, -8);
             qris = qris.replace("010211", "010212");
             const nomStr = parseInt(nom).toString();
