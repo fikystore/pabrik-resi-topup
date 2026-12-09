@@ -4,24 +4,57 @@ const QRCodeLib = require('qrcode');
 const app = express();
 
 let browserInstance = null;
+let browserLaunching = null;
+let jumlahRender = 0;
+const MAX_RENDER_SEBELUM_RESTART = 150; // restart Chrome berkala biar RAM nggak bengkak
+const cacheQris = new Map();            // cache gambar QRIS per nominal
 
-// Fungsi sakti biar browser tetep standby & hemat RAM
+// Antrean: cuma 1 render jalan di satu waktu (hemat RAM, anti tabrakan)
+let antrian = Promise.resolve();
+function masukAntri() {
+    let lepas;
+    const giliran = new Promise(r => lepas = r);
+    const tunggu = antrian;
+    antrian = tunggu.then(() => giliran);
+    return tunggu.then(() => lepas);
+}
+
 async function getBrowser() {
-    if (!browserInstance || !browserInstance.process()) {
-        browserInstance = await puppeteer.launch({
+    jumlahRender++;
+    if (browserInstance && browserInstance.isConnected() && jumlahRender <= MAX_RENDER_SEBELUM_RESTART) {
+        return browserInstance;
+    }
+    if (browserLaunching) return browserLaunching;
+
+    browserLaunching = (async () => {
+        if (browserInstance) {
+            try { await browserInstance.close(); } catch (e) {}
+            browserInstance = null;
+        }
+        jumlahRender = 1;
+        const b = await puppeteer.launch({
             args: [
-                '--no-sandbox', 
-                '--disable-setuid-sandbox', 
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
                 '--disable-dev-shm-usage',
-                '--disable-accelerated-2d-canvas',
+                '--disable-gpu',
+                '--disable-extensions',
+                '--disable-background-networking',
+                '--disable-default-apps',
+                '--disable-sync',
+                '--mute-audio',
                 '--no-first-run',
-                '--no-zygote',
-                '--single-process'
+                '--no-zygote'
             ],
             headless: "new"
         });
-    }
-    return browserInstance;
+        b.on('disconnected', () => { if (browserInstance === b) browserInstance = null; });
+        browserInstance = b;
+        return b;
+    })();
+
+    try { return await browserLaunching; }
+    finally { browserLaunching = null; }
 }
 
 // 👇 INI DIA PINTU KHUSUS BUAT CRON-JOB BOS 👇
@@ -36,6 +69,12 @@ app.get('/', (req, res) => {
 app.get('/generate-qris', async (req, res) => {
     try {
         const nominal = parseInt(req.query.nominal) || 1000;
+
+        // Kalau gambar nominal ini sudah pernah dicetak, langsung kirim (tanpa Chrome)
+        if (cacheQris.has(nominal)) {
+            res.set('Content-Type', 'image/png');
+            return res.send(cacheQris.get(nominal));
+        }
 
         // ── QRIS generator (TIDAK DISENTUH) ──
         function crc16(data) {
@@ -159,17 +198,28 @@ app.get('/generate-qris', async (req, res) => {
 </html>`;
 
         // Puppeteer hanya render HTML statis, tidak perlu tunggu network
-        const browser = await getBrowser();
-        const page = await browser.newPage();
-        await page.setViewport({ width: 1080, height: 1080, deviceScaleFactor: 1 });
-        await page.setContent(htmlContent, { waitUntil: 'domcontentloaded' });
-        await new Promise(resolve => setTimeout(resolve, 200));
+        const lepas = await masukAntri();
+        let imageBuffer;
+        try {
+            const browser = await getBrowser();
+            const page = await browser.newPage();
+            try {
+                await page.setViewport({ width: 1080, height: 1080, deviceScaleFactor: 1 });
+                await page.setContent(htmlContent, { waitUntil: 'domcontentloaded' });
+                await new Promise(resolve => setTimeout(resolve, 200));
+                imageBuffer = await page.screenshot({
+                    type: 'png',
+                    clip: { x: 0, y: 0, width: 1080, height: 1080 }
+                });
+            } finally {
+                await page.close().catch(() => {});
+            }
+        } finally {
+            lepas();
+        }
 
-        const imageBuffer = await page.screenshot({
-            type: 'png',
-            clip: { x: 0, y: 0, width: 1080, height: 1080 }
-        });
-        await page.close();
+        cacheQris.set(nominal, imageBuffer);
+        if (cacheQris.size > 100) cacheQris.delete(cacheQris.keys().next().value);
 
         res.set('Content-Type', 'image/png');
         res.send(imageBuffer);
@@ -184,8 +234,10 @@ app.get('/generate-qris', async (req, res) => {
 // ==========================================
 app.get('/generate-resi', async (req, res) => {
     let page;
+    let lepas;
     try {
         const { brand, tgl, id, produk, nohp, harga, sn } = req.query;
+        lepas = await masukAntri();
         const browser = await getBrowser();
         
         // Membuka tab baru (jauh lebih enteng daripada buka browser baru)
@@ -363,7 +415,8 @@ app.get('/generate-resi', async (req, res) => {
         console.error(e);
         res.status(500).send("Gagal cetak resi: " + e.message);
     } finally {
-        if (page) await page.close(); // Tutup tab (wajib biar RAM gak bengkak)
+                if (page) await page.close().catch(() => {}); // Tutup tab (wajib biar RAM gak bengkak)
+        if (lepas) lepas();
     }
 });
 
