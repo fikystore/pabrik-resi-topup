@@ -4,24 +4,50 @@ const QRCodeLib = require('qrcode');
 const app = express();
 
 let browserInstance = null;
+let isLaunching = false;
+let requestCount = 0;
+const MAX_REQUESTS_PER_BROWSER = 100;
 
-// Fungsi sakti biar browser tetep standby & hemat RAM
 async function getBrowser() {
-    if (!browserInstance || !browserInstance.process()) {
-        browserInstance = await puppeteer.launch({
-            args: [
-                '--no-sandbox', 
-                '--disable-setuid-sandbox', 
-                '--disable-dev-shm-usage',
-                '--disable-accelerated-2d-canvas',
-                '--no-first-run',
-                '--no-zygote',
-                '--single-process'
-            ],
-            headless: "new"
-        });
+    if (browserInstance && browserInstance.connected && requestCount < MAX_REQUESTS_PER_BROWSER) {
+        requestCount++;
+        return browserInstance;
     }
-    return browserInstance;
+
+    if (isLaunching) {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return getBrowser();
+    }
+
+    isLaunching = true;
+    try {
+        if (browserInstance) {
+            try { await browserInstance.close(); } catch (_) {}
+            browserInstance = null;
+        }
+
+        requestCount = 1;
+        browserInstance = await puppeteer.launch({
+            headless: "new",
+            args: [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-gpu',
+                '--no-first-run'
+            ]
+        });
+
+        browserInstance.on('disconnected', () => {
+            console.error('Browser terputus, akan dibuat ulang saat request berikutnya.');
+            browserInstance = null;
+            requestCount = 0;
+        });
+
+        return browserInstance;
+    } finally {
+        isLaunching = false;
+    }
 }
 
 // 👇 INI DIA PINTU KHUSUS BUAT CRON-JOB BOS 👇
@@ -157,27 +183,34 @@ app.get('/generate-qris', async (req, res) => {
 </div>
 </body>
 </html>`;
+        let page;
+        try {
+            const browser = await getBrowser();
+            page = await browser.newPage();
+            await page.setViewport({ width: 1080, height: 1080, deviceScaleFactor: 1 });
+            await page.setContent(htmlContent, { waitUntil: 'domcontentloaded', timeout: 15000 });
+            await new Promise(resolve => setTimeout(resolve, 200));
 
-        // Puppeteer hanya render HTML statis, tidak perlu tunggu network
-        const browser = await getBrowser();
-        const page = await browser.newPage();
-        await page.setViewport({ width: 1080, height: 1080, deviceScaleFactor: 1 });
-        await page.setContent(htmlContent, { waitUntil: 'domcontentloaded' });
-        await new Promise(resolve => setTimeout(resolve, 200));
+            const imageBuffer = await page.screenshot({
+                type: 'png',
+                clip: { x: 0, y: 0, width: 1080, height: 1080 }
+            });
 
-        const imageBuffer = await page.screenshot({
-            type: 'png',
-            clip: { x: 0, y: 0, width: 1080, height: 1080 }
-        });
-        await page.close();
-
-        res.set('Content-Type', 'image/png');
-        res.send(imageBuffer);
+            res.set('Content-Type', 'image/png');
+            res.send(imageBuffer);
+        } finally {
+            if (page) {
+                try { await page.close(); } catch (_) {}
+            }
+        }
 
     } catch (e) {
         console.error(e);
+        browserInstance = null;
+        requestCount = 0;
         res.status(500).send("Gagal cetak QRIS: " + e.message);
     }
+
 });
 // ==========================================
 // KODE RESI ASLI (TIDAK DISENTUH SAMA SEKALI)
@@ -361,10 +394,15 @@ app.get('/generate-resi', async (req, res) => {
 
     } catch (e) {
         console.error(e);
+        browserInstance = null;
+        requestCount = 0;
         res.status(500).send("Gagal cetak resi: " + e.message);
     } finally {
-        if (page) await page.close(); // Tutup tab (wajib biar RAM gak bengkak)
+        if (page) {
+            try { await page.close(); } catch (_) {}
+        }
     }
+
 });
 
 const PORT = process.env.PORT || 3000;
