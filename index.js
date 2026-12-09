@@ -21,7 +21,8 @@ function masukAntri() {
 
 async function getBrowser() {
     jumlahRender++;
-    if (browserInstance && browserInstance.isConnected() && jumlahRender <= MAX_RENDER_SEBELUM_RESTART) {
+    const hidup = browserInstance && (typeof browserInstance.connected === 'boolean' ? browserInstance.connected : browserInstance.isConnected());
+    if (hidup && jumlahRender <= MAX_RENDER_SEBELUM_RESTART) {
         return browserInstance;
     }
     if (browserLaunching) return browserLaunching;
